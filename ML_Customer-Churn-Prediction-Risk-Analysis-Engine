@@ -2,127 +2,239 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
-from sklearn.preprocessing import StandardScaler
-from sklearn.decomposition import PCA
-from sklearn.cluster import KMeans, DBSCAN
-from sklearn.metrics import silhouette_score
-# Generating 1000 synthetic customers
-np.random.seed(42)
-n_customers = 1000
-data = {
-    'Recency': np.random.exponential(30, n_customers), # Days since 
-last purchase
-    'Frequency': np.random.poisson(5, n_customers),    # Number of 
-orders
-    'Monetary': np.random.lognormal(5, 1, n_customers), # Total Spend
-    'Avg_Ticket': np.random.normal(100, 20, n_customers) # Avg order 
-value
-}
-df = pd.DataFrame(data)
-print("Data Head:\n", df.head())
-Data Head:
-      Recency  Frequency    Monetary  Avg_Ticket
-0  14.078043          8  299.808082  124.545476
-1  90.303643          4  252.953915   75.796790
-2  39.502371          5  175.108129  108.771586
-3  27.388277         10   37.262313   72.599467
-4   5.088746          3   91.504016  121.307525
-# 1. Log Transform to handle skewness
-df_log = np.log1p(df)
-# 2. Standardize
+from scipy import stats
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.linear_model import LogisticRegression
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import (classification_report, roc_auc_score,
+                             confusion_matrix, precision_recall_curve)
+from imblearn.over_sampling import SMOTE
+# --- 1. DATA SIMULATION (The "Noisy" Telecom Environment) --
+def generate_telecom_data(n=2000):
+    np.random.seed(42)
+    data = {
+        'Tenure': np.random.gamma(shape=2, scale=10, size=n), # Months 
+with company
+        'MonthlyCharges': np.random.normal(70, 25, n),
+        'Contract': np.random.choice(['Month-to-month', 'One year', 
+'Two year'], n, p=[0.6, 0.2, 0.2]),
+        'TechSupport': np.random.choice(['Yes', 'No'], n),
+        'TotalCharges': np.random.uniform(100, 8000, n),
+        'Churn': np.random.choice([0, 1], n, p=[0.75, 0.25]) # 
+Imbalanced class
+    }
+    df = pd.DataFrame(data)
+    # Injecting "Signal": High Monthly Charges + Month-to-Month = 
+Higher Churn Probability
+    df.loc[(df['Contract'] == 'Month-to-month') & 
+(df['MonthlyCharges'] > 80), 'Churn'] = \
+        np.random.choice([0, 1], len(df[(df['Contract'] == 'Month-to
+month') & (df['MonthlyCharges'] > 80)]), p=[0.3, 0.7])
+    return df
+df = generate_telecom_data()
+# --- 2. DEEP STATISTICAL VALIDATION --
+def validate_drivers(df, target='Churn'):
+    print("--- STATISTICAL VALIDATION REPORT ---")
+    # Chi-Square for Categorical (Contract Type)
+    contingency = pd.crosstab(df['Contract'], df[target])
+    chi2, p, _, _ = stats.chi2_contingency(contingency)
+    print(f"Contract vs Churn P-Value: {p:.4e} {'(Significant)' if p < 
+0.05 else '(Insignificant)'}")
+    # Point-Biserial Correlation for Numerical (Tenure)
+    corr, p_corr = stats.pointbiserialr(df[target], df['Tenure'])
+    print(f"Tenure vs Churn Correlation: {corr:.3f} (P-Value: 
+{p_corr:.4e})")
+    print("-" * 40 + "\n")
+validate_drivers(df)--- STATISTICAL VALIDATION REPORT --
+Contract vs Churn P-Value: 3.2439e-13 (Significant)
+Tenure vs Churn Correlation: -0.029 (P-Value: 2.0187e-01)---------------------------------------
+# --- 3. PREPROCESSING PIPELINE --
+# Handling Categorical variables
+df_encoded = pd.get_dummies(df, columns=['Contract', 'TechSupport'], 
+drop_first=True)
+X = df_encoded.drop('Churn', axis=1)
+y = df_encoded['Churn']
+# Feature Scaling (Critical for KNN and Logistic Regression)
 scaler = StandardScaler()
-df_scaled = scaler.fit_transform(df_log)
-# 3. PCA - Dimensionality Reduction
-# Here is where we define the variable that caused your error!
-pca = PCA(n_components=2)
-pca_transformed_data = pca.fit_transform(df_scaled)
-print("PCA successful. Shape:", pca_transformed_data.shape)
-PCA successful. Shape: (1000, 2)
-inertia = []
-K_range = range(2, 11)
-for k in K_range:
-    # We use pca_transformed_data defined in the previous step
-    km = KMeans(n_clusters=k, init='k-means++', n_init=10, 
-random_state=42)
-    km.fit(pca_transformed_data)
-    inertia.append(km.inertia_)
-# Plotting the Elbow
-plt.figure(figsize=(8, 4))
-plt.plot(K_range, inertia, marker='o', linestyle='--')
-plt.title('The Elbow Method (Finding Optimal K)')
-plt.xlabel('Number of Clusters')
-plt.ylabel('Inertia')
-plt.show()
-# Detect anomalies using DBSCAN
-dbscan = DBSCAN(eps=0.3, min_samples=10)
-dbscan_labels = dbscan.fit_predict(pca_transformed_data)
-# Add results back to main dataframe
-df['PCA1'] = pca_transformed_data[:, 0]
-df['PCA2'] = pca_transformed_data[:, 1]
-df['Is_Noise'] = (dbscan_labels == -1)
-# Final K-Means with k=4 (typical for e-commerce)
-kmeans =
- KMeans(n_clusters=4
-df[
-'Segment'
-, random_state=
-42)
-] =
- kmeans.fit_predict(pca_transformed_data)
+X_scaled = scaler.fit_transform(X)
+# Handling Class Imbalance (SMOTE)
+smote = SMOTE(random_state=42)
+X_res, y_res = smote.fit_resample(X_scaled, y)
+X_train, X_test, y_train, y_test = train_test_split(X_res, y_res, 
+test_size=0.2, random_state=42)
+print(f"Resampled Dataset Shape: {X_res.shape}")
+print(f"Original Churn Ratio: {y.mean():.2%}")
+Resampled Dataset Shape: (2594, 6)
+Original Churn Ratio: 35.15%
+# --- 4. MODELING & COMPARISON --
+# A. Logistic Regression (The "Interpretable" Choice)
+lr_model = LogisticRegression(max_iter=1000)
+lr_model.fit(X_train, y_train)
+# B. KNN (The "Pattern Recognizer")
+# We use GridSearchCV to find the optimal 'k'
+knn_params = {'n_neighbors': [3, 5, 7, 9]}
+knn_grid = GridSearchCV(KNeighborsClassifier(), knn_params, cv=5)
+knn_grid.fit(X_train, y_train)
+knn_model = knn_grid.best_estimator_
+# --- 5. MODEL EVALUATION --
+def evaluate_model(model, X_test, y_test, name):
+    y_pred = model.predict(X_test)
+    y_prob = model.predict_proba(X_test)[:, 1]
+    print(f"--- {name} Results ---")
+    print(f"ROC-AUC: {roc_auc_score(y_test, y_prob):.4f}")
+    print(classification_report(y_test, y_pred))
+    cm = confusion_matrix(y_test, y_pred)
+    sns.heatmap(cm, annot=True, fmt='d', cmap='Blues')
+    plt.title(f'Confusion Matrix: {name}')
+    plt.xlabel('Predicted')
+    plt.ylabel('Actual')
+    plt.show()
+evaluate_model(lr_model, X_test, y_test, "Logistic Regression")
+evaluate_model(knn_model, X_test, y_test, f"KNN 
+(k={knn_grid.best_params_['n_neighbors']})")--- Logistic Regression Results --
+ROC-AUC: 0.6564
+              precision    recall  f1-score   support
+           0       0.60      0.57      0.58       258
+           1       0.59      0.62      0.61       261
+    accuracy                           0.59       519
+   macro avg       0.59      0.59      0.59       519
+weighted avg       0.59      0.59      0.59       519
+--- KNN (k=5) Results --
+ROC-AUC: 0.7436
+              precision    recall  f1-score   support
+           0       0.70      0.60      0.64       258
+           1       0.65      0.75      0.70       261
+    accuracy                           0.67       519
+   macro avg       0.68      0.67      0.67       519
+weighted avg       0.68      0.67      0.67       519
+# --- 6. INTERPRETABILITY (Feature Weights) --
+feature_names =
+ X.columns
+coeffs =
+ lr_model.coef_[0]
+importance_df =
+ pd.DataFrame({
+'Feature'
+: feature_names, 
+coeffs})
+importance_df =
+ importance_df.sort_values(by=
+ascending=
+False)
 plt.figure(figsize=(
+10, 6
 ))
-sns.scatterplot(data=
-10, 7
-df, x=
-'PCA1'
+sns.barplot(x=
+'Weight'
 , y=
-'PCA2'
-, hue=
-'Segment', 
 palette=
-'viridis'
-, style=
-'Is_Noise')
-plt.title(
-'Market Basket Intelligence: Customer Segments & Anomalies')
 plt.show()
-# Business Summary
-print("
-\n--- Cluster Profile Summary ---")
-print
-(df.groupby(
-'Segment'
-)[[
-'Monetary'
-]].mean())
-'Recency'
-, 
-'Frequency', --- Cluster Profile Summary --
-           Recency  Frequency    Monetary
-Segment                                  
-0        17.969306   3.034965  123.940752
-1        38.117509   6.101156  311.243041
-2        45.498552   3.400000  364.686630
-3        10.506201   5.868327  109.502710
-# Create a 'Non-Actionable' flag
-# We exclude:
-# 1. DBSCAN Outliers (The 'Noise')
-# 2. Customers with only 1 purchase (Low Frequency) AND high recency 
-(Lapsed)
-df['Actionable'] = True
-# Mark Noise as non-actionable
-df.loc[df['Is_Noise'] == True, 'Actionable'] = False
-# Mark "One-Time Lapsed" shoppers as non-actionable
-# (e.g., Bought once more than 90 days ago)
-df.loc[(df['Frequency'] <= 1) & (df['Recency'] > 90), 'Actionable'] = 
-False
-# Only perform Market Basket Analysis on Actionable segments
-actionable_customers = df[df['Actionable'] == True]
-# Calculate Silhouette Score to prevent over-clustering
-score = silhouette_score(pca_transformed_data, df['Segment'])
-print(f"Silhouette Score for {kmeans.n_clusters} clusters: 
-{score:.2f}")
-if score < 0.3:
-    print("Warning: Clusters are overlapping. Consider reducing K or 
-increasing Denoising.")
-Silhouette Score for 4 clusters: 0.33
+'Feature'
+'Weight', 
+'Weight': 
+, data=
+importance_df, 
+'magma')
+plt.title(
+'Business Decision Drivers: What Causes Churn?')
+plt.axvline(0
+, color=
+'black'
+, lw=1)
+print(
+"Top Churn Predictor:"
+, importance_df.iloc[0
+print(
+][
+'Feature'
+"Top Retention Predictor:"
+, importance_df.iloc[-1
+])
+][
+'Feature'
+/tmp/ipython-input-1143103741.py:9: FutureWarning: 
+])
+Passing `palette` without assigning `hue` is deprecated and will be 
+removed in v0.14.0. Assign the `y` variable to `hue` and set 
+`legend=False` for the same effect.
+  sns.barplot(x='Weight', y='Feature', data=importance_df, 
+palette='magma')
+Top Churn Predictor: MonthlyCharges
+Top Retention Predictor: Contract_Two year
+import shap  # pip install shap
+from sklearn.calibration import CalibratedClassifierCV
+# --- 7. PROBABILITY CALIBRATION --
+# This ensures the 'Risk Score' is a true probability business can 
+bank on
+calibrated_lr = CalibratedClassifierCV(lr_model, method='sigmoid', 
+cv='prefit')
+calibrated_lr.fit(X_test, y_test)
+precise_probs = calibrated_lr.predict_proba(X_test)[:, 1]
+# --- 8. SHAP FOR INDIVIDUAL EXPLAINABILITY --
+# Solving the "Why did THIS customer get flagged?" question
+explainer = shap.LinearExplainer(lr_model, X_train)
+shap_values = explainer.shap_values(X_test)
+# Plotting the explanation for the first customer in the test set
+print("Generating SHAP Force Plot for Customer ID #1...")
+shap.initjs()
+# Note: In a notebook, use shap.force_plot. Below is a summary plot 
+for global insights.
+shap.summary_plot(shap_values, X_test, feature_names=X.columns)
+Generating SHAP Force Plot for Customer ID #1...
+/usr/local/lib/python3.12/dist-packages/sklearn/calibration.py:333: 
+UserWarning: The `cv='prefit'` option is deprecated in 1.6 and will be 
+removed in 1.8. You can use 
+CalibratedClassifierCV(FrozenEstimator(estimator)) instead.
+  warnings.warn(
+<IPython.core.display.HTML object>
+/tmp/ipython-input-3212554385.py:19: FutureWarning: The NumPy global 
+RNG was seeded by calling `np.random.seed`. In a future version this 
+function will no longer use the global RNG. Pass `rng` explicitly to 
+opt-in to the new behaviour and silence this warning.
+  shap.summary_plot(shap_values, X_test, feature_names=X.columns)
+# --- 9. PROFIT-BASED THRESHOLD OPTIMIZATION --
+def calculate_profit(y_true, y_probs, threshold, clv=500, 
+retention_cost=100):
+    y_pred_custom = (y_probs >= threshold).astype(int)
+    # TP: Saved customer (Profit = CLV - Cost)
+    # FP: Wasted retention effort (Cost = -retention_cost)
+    # FN: Lost customer (Cost = -CLV)
+    tp = ((y_pred_custom == 1) & (y_true == 1)).sum()
+    fp = ((y_pred_custom == 1) & (y_true == 0)).sum()
+    fn = ((y_pred_custom == 0) & (y_true == 1)).sum()
+    total_profit = (tp * (clv - retention_cost)) - (fp * 
+retention_cost) 
+ (fn *
+return
+ total_profit
+ clv)
+thresholds =
+ np.linspace(
+0.1, 
+0.9, 
+50)
+profits =
+ [calculate_profit(y_test, precise_probs, t) 
+thresholds]
+best_threshold =
+ thresholds[np.argmax(profits)]
+print(
+f"Optimal Threshold for Maximum Business Profit: 
+{best_threshold
+:.2f}")
+plt.plot(thresholds, profits)
+plt.title(
+"Threshold vs. Business Profit")
+plt.xlabel(
+"Model Probability Threshold")
+plt.ylabel(
+"Projected Profit ($)")
+plt.axvline(best_threshold, color=
+'red'
+for t 
+in 
+, linestyle=
+'--')
+plt.show()
+Optimal Threshold for Maximum Business Profit: 0.21
